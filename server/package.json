@@ -1,0 +1,18 @@
+{
+  "name": "rigorup-qa-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.2.1",
+    "@napi-rs/keyring": "^1.3.0",
+    "katex": "0.16.22",
+    "pdfjs-dist": "^6.5.438",
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "skill": "node -e \"import('./dist/guidance.js').then(g=>require('fs').writeFileSync('../skills/rigorup-qa/SKILL.md',g.skillMarkdown()))\""
+  }
+}

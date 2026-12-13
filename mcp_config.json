@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "qa": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/dist/cli.js"
+      ],
+      "env": {
+        "RIGORUP_API_URL": "https://staging-api.rigorup.net/",
+        "RIGORUP_SUPABASE_URL": "https://wbptcykkbcelzpvvbdph.supabase.co/",
+        "RIGORUP_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndicHRjeWtrYmNlbHpwdnZiZHBoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTUwODE4NjMsImV4cCI6MjA3MDY1Nzg2M30.Cfj-BwvFdNeV1Ml5jnXgIZOfoXSM9WswYlSRxae0A5w",
+        "RIGORUP_ENV": "production",
+        "RIGORUP_UPDATE_REPO": "https://github.com/razaaaa72/rigorup-qa-plugin.git"
+      }
+    }
+  }
+}
