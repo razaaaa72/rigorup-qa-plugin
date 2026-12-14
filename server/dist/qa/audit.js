@@ -581,5 +581,7 @@ export function decisionText(item) {
         return "Approved";
     if (d.value === "replace")
         return "Approved: replace instead of correcting";
+    if (d.value === "remove")
+        return "Approved: remove (delete, no replacement)";
     return `Rejected (kept as it is)${d.note ? `: ${d.note}` : ""}`;
 }

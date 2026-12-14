@@ -1,5 +1,5 @@
 {
   "name": "rigorup-qa",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Check the questions already in a Rigorup course, report the errors in Excel, put right the approved ones and repair the course's tests, with your own AI."
 }

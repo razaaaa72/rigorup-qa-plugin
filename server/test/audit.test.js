@@ -387,3 +387,41 @@ test("a question the reviewer rejects stays as it is, and a removal deletes it a
     assert.equal(db.tests.get("t1").test_data.analytics.questionCount, 2);
     assert.match(done.text, /The audit is finished/);
 });
+
+test("the reviewer can remove a row the AI would correct: the report says so, and the question leaves Rigorup and its tests", async () => {
+    const { api, db } = fakeRigorup({ tree: TREE, questions: QUESTIONS.filter((q) => ["q1", "q2"].includes(q.id)), tests: [{ ...TESTS[0], test_data: { ...TESTS[0].test_data, questionOrder: ["q1", "q2"], questionAssignments: { mm1: ["q1"], s1: ["q2"] }, analytics: { questionCount: 2, difficultyDistribution: { easy: 2, medium: 0, hard: 0 } } } }] });
+    const ctx = fakeContext(api);
+    const { call } = await connect(ctx);
+    const start = await call("start_audit", { course: C });
+    const code = /Audit (qa-[0-9a-f]{6})/.exec(start.text)[1];
+    const page = await call("audit_questions", { code });
+    const s = await loadAudit(ctx.config.stateDir, code);
+    const n = Object.fromEntries(s.items.map((it) => [it.id, it.number]));
+    const answered = await call("submit_answers", { code, answers: [{ number: n.q1, choice: letterFor(page.text, n.q1, "5 m/s") }, { number: n.q2, choice: letterFor(page.text, n.q2, "8 m/s") }] });
+    assert.match(answered.text, /DIFFERS from the answer key/);
+    const fixed = explain(["Average speed = distance ÷ time = 400 ÷ 50 = 8 m/s."], [["B", "it multiplies distance by time"], ["C", "it divides time by distance"], ["D", "it adds distance and time"]], "A", "8 m/s");
+    await call("submit_checks", {
+        code,
+        checks: [
+            { number: n.q1, syllabus: "in", syllabus_point: POINT, issues: [] },
+            { number: n.q2, syllabus: "in", syllabus_point: POINT, issues: [{ category: "Incorrect Answer", severity: "critical", issue: "The key is C (0.125 m/s) but the speed is 8 m/s.", evidence: "400 m ÷ 50 s = 8 m/s, which is option A; C divides time by distance." }], action: "fix", correction: { correct: "A", explanation: fixed } },
+        ],
+    });
+    await call("confirm_flags", { code });
+    await call("submit_confirmations", { code, confirmations: [{ number: n.q2, keep: [1] }] });
+    await call("write_report", { code, folder: ctx.config.stateDir });
+    const sr = (await loadAudit(ctx.config.stateDir, code)).items.find((it) => it.id === "q2").sr;
+    const decided = await call("decide_findings", { code, remove: [sr] });
+    assert.ok(!decided.isError, decided.text);
+    const notFixed = await call("apply_fixes", { code });
+    assert.match(notFixed.text, /Fixed in place: 0 questions/, "a removal is not corrected first");
+    assert.ok(db.questions.has("q2"));
+    const done = await call("finish_audit", { code, reviewer_checked: true });
+    assert.match(done.text, /Removed: 1/);
+    assert.ok(!db.questions.has("q2"));
+    assert.deepEqual(db.tests.get("t1").test_data.questionOrder, ["q1"]);
+    const final = await readXlsx((await loadAudit(ctx.config.stateDir, code)).report_path);
+    const row = final[0].rows.find((r) => r[2] === "q2");
+    assert.equal(row[11], "Approved: remove (delete, no replacement)");
+    assert.match(row[12], /^Removed \(deleted\) and taken out of 1 test/);
+});

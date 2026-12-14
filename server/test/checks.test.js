@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { skillMarkdown } from "../dist/guidance.js";
+import { decisionText } from "../dist/qa/audit.js";
 import { autoFindings, courseIndex, duplicateFindings, replacementProblems, tagProblems, teamTags } from "../dist/qa/checks.js";
 import { formatProblems } from "../dist/qa/math.js";
 import { readXlsx, writeVerifiedXlsx } from "../dist/qa/xlsx.js";
@@ -98,4 +99,13 @@ test("the Excel report keeps every cell as text and is read back exactly", async
 test("the skill file is written from the guidance", () => {
     const file = readFileSync(new URL("../../skills/rigorup-qa/SKILL.md", import.meta.url), "utf8");
     assert.equal(file, skillMarkdown(), "run npm run skill in server/");
+});
+
+test("the Decision column says what the reviewer decided, removals included", () => {
+    const at = (value, note = "") => decisionText({ finding: { action: "fix" }, decision: { value, note } });
+    assert.equal(decisionText({ finding: { action: "fix" }, decision: null }), "Pending");
+    assert.equal(at("approve"), "Approved");
+    assert.equal(at("replace"), "Approved: replace instead of correcting");
+    assert.equal(at("remove"), "Approved: remove (delete, no replacement)");
+    assert.equal(at("reject", "the board's own wording"), "Rejected (kept as it is): the board's own wording");
 });

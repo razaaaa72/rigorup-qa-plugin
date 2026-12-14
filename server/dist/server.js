@@ -10,7 +10,7 @@ import { CATEGORIES, courseIndex, isChoice } from "./qa/checks.js";
 import { counts, writeReport } from "./qa/report.js";
 import { applyFixes, checkTests, finishAudit, loadRow, loadRows, newAudit, openIds, openWork, pictures, replaceItems, restart, saveReplacements } from "./qa/service.js";
 import { listAudits, loadAudit, newCode, saveAudit } from "./qa/state.js";
-export const VERSION = "1.0.0";
+export const VERSION = "1.0.1";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /** The id in a pasted link or id, or null when there is none (then it is a name). */
 export function idIn(input) {
