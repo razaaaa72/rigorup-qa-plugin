@@ -1,5 +1,5 @@
 {
   "name": "rigorup-qa",
-  "version": "1.0.1",
-  "description": "Check the questions already in a Rigorup course, report the errors in Excel, put right the approved ones and repair the course's tests, with your own AI."
+  "version": "2.0.0",
+  "description": "Check every question in a Rigorup course and create one read-only Excel sheet containing only questions with errors."
 }

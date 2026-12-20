@@ -2,34 +2,32 @@ import { formatProblems } from "./math.js";
 import { hasMarkdownTable, IMAGE_BASED_TAG, IMAGE_TAG, OPEN_ENDED_TAG, subModuleTags, TABLE_BASED_TAG, TABLE_TAG } from "../questions/tags.js";
 /**
  * The checks made in code on every question, before the AI looks at it. Each finding is objective: the code can
- * show it, so the AI cannot clear it. Each has the team's error category, a severity, what is wrong, and how it is
- * put right:
- * - "auto": the plugin computes the fix itself (tags, a module that does not match its sub-module);
- * - "ai": the AI must give the corrected value in its check (text, difficulty, sub-module);
- * - "replace": the question is replaced by a new one (a redundant duplicate, a broken structure).
+ * show it, so the AI must account for it in the report. Findings include an internal category, severity and reason.
  */
 export const CATEGORIES = [
-    "Wrong Board / Curriculum",
-    "Out of Syllabus",
-    "Wrong Qualification / Grade / Academic Level",
-    "Wrong Tier / Pathway",
-    "Wrong Subject",
-    "Incorrect Module / Sub-module / Topic Tagging",
-    "Conceptual / Factual Error",
-    "Incorrect Answer",
-    "Incorrect Solution / Explanation",
-    "Ambiguous / Incomplete Question",
-    "Invalid MCQ Structure",
-    "Duplicate Question",
-    "Repeated Question Template",
-    "Missing Content",
-    "Difficulty Level Mismatch",
-    "Grammar / Spelling / Language",
-    "Formatting / KaTeX Error",
-    "Image / Diagram / Table Error",
+    "Syllabus misalignment",
+    "Course mismatch",
+    "Incorrect mapping",
+    "Incorrect answer",
+    "Explanation errors",
+    "Answer–solution mismatch",
+    "KaTeX/LaTeX errors",
+    "Image/diagram errors",
+    "Duplicate questions",
+    "Ambiguous questions",
+    "Option errors",
+    "Difficulty mismatch",
+    "Metadata errors",
+    "Grammar errors",
+    "Incomplete questions",
+    "Calculation errors",
+    "Exam pattern mismatch",
+    "Poor-quality questions",
+    "Formatting errors",
+    "Marking errors",
 ];
 /** Categories that mean the question does not belong in the course at all: it is replaced, never fixed. */
-export const REPLACE_ONLY = new Set(["Wrong Board / Curriculum", "Out of Syllabus", "Wrong Qualification / Grade / Academic Level", "Wrong Tier / Pathway", "Wrong Subject", "Duplicate Question", "Repeated Question Template"]);
+export const REPLACE_ONLY = new Set(["Wrong Board / Curriculum", "Out of Syllabus", "Wrong Qualification / Grade / Academic Level", "Wrong Tier / Pathway", "Wrong Subject", "Duplicate Question", "Repeated Question Template", "Syllabus misalignment", "Course mismatch", "Duplicate questions"]);
 export const SEVERITIES = ["critical", "major", "minor"];
 export const DIFFICULTIES = ["easy", "medium", "hard"];
 /** The question's kind for the audit: a single-answer MCQ, a multi-select, a written answer, or a question with parts. */

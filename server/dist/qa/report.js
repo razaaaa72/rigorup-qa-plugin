@@ -1,149 +1,98 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { actionText, decisionText, fullQuestionText, reasonText, stageOf } from "./audit.js";
-import { pathOf } from "./checks.js";
+import { stageOf } from "./audit.js";
 import { writeVerifiedXlsx } from "./xlsx.js";
-/**
- * The Excel report the reviewer works from: one row per question with a problem ("Flagged Questions", in the team's
- * columns, plus what to do, the reviewer's decision and what came of it), the replacement drafts, every question the
- * audit checked (so nothing can be missed), and a summary.
- */
-const SEVERITY_RANK = { critical: 0, major: 1, minor: 2 };
+/** One read-only Excel sheet with only questions that have one or more verified findings. */
 const safeName = (text) => String(text ?? "course").replace(/[\\/:*?"<>|\u0000-\u001F]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "course";
 export function defaultFolder(courseName) {
     return join(homedir(), "Documents", "Rigorup QA", safeName(courseName));
 }
 export const reportFileName = (audit) => `${safeName(audit.course_name)} - QA report - ${audit.code}.xlsx`;
-/** The finding a report row shows: the one being decided now, else the last one acted on. */
-function shownFinding(item) {
-    return item.finding ?? item.history.at(-1)?.finding ?? null;
+const CATEGORY_NAMES = {
+    "Wrong Board / Curriculum": "Course mismatch",
+    "Wrong Qualification / Grade / Academic Level": "Course mismatch",
+    "Wrong Tier / Pathway": "Course mismatch",
+    "Wrong Subject": "Course mismatch",
+    "Out of Syllabus": "Syllabus misalignment",
+    "Incorrect Module / Sub-module / Topic Tagging": "Incorrect mapping",
+    "Conceptual / Factual Error": "Incorrect answer",
+    "Incorrect Answer": "Incorrect answer",
+    "Incorrect Solution / Explanation": "Explanation errors",
+    "Ambiguous / Incomplete Question": "Ambiguous questions",
+    "Invalid MCQ Structure": "Option errors",
+    "Duplicate Question": "Duplicate questions",
+    "Repeated Question Template": "Duplicate questions",
+    "Missing Content": "Incomplete questions",
+    "Difficulty Level Mismatch": "Difficulty mismatch",
+    "Grammar / Spelling / Language": "Grammar errors",
+    "Formatting / KaTeX Error": "Formatting errors",
+    "Image / Diagram / Table Error": "Image/diagram errors",
+};
+function displayedCategory(issue) {
+    if (issue.category === "Incorrect Module / Sub-module / Topic Tagging" && /^tags:/i.test(issue.issue))
+        return "Metadata errors";
+    if (issue.category === "Formatting / KaTeX Error" && /katex|latex|math(?:s|ematical)? expression/i.test(issue.issue))
+        return "KaTeX/LaTeX errors";
+    return CATEGORY_NAMES[issue.category] ?? issue.category;
 }
-const worst = (finding) => (finding?.issues ?? []).map((i) => i.severity).sort((a, b) => SEVERITY_RANK[a] - SEVERITY_RANK[b])[0] ?? "";
-const cap = (s) => (s ? `${s[0].toUpperCase()}${s.slice(1)}` : "");
-function outcomeText(item) {
-    const stage = stageOf(item);
-    if (item.outcome)
-        return item.outcome;
-    if (stage === "flagged" && !item.decision)
-        return "Waiting for the reviewer's decision.";
-    return "";
+function questionOnlyText(row) {
+    const partText = (node, depth = 0) => {
+        const lines = [];
+        const label = node.label ?? node.part_label;
+        const prefix = label ? `(${String(label).replace(/^\(|\)$/g, "")}) ` : "";
+        if (depth > 0 || String(node.content ?? "").trim())
+            lines.push(`${"  ".repeat(depth)}${prefix}${String(node.content ?? "").trim()}`);
+        if (typeof node.image_url === "string" && node.image_url.trim())
+            lines.push(`${"  ".repeat(depth)}${prefix}Picture: ${node.image_url.trim()}`);
+        for (const part of Array.isArray(node.parts) ? node.parts : [])
+            lines.push(...partText(part, depth + 1));
+        return lines;
+    };
+    const lines = row.tree ? partText(row.tree) : [String(row.content ?? "").trim()].filter(Boolean);
+    if (typeof row.passage_content === "string" && row.passage_content.trim())
+        lines.push(`Passage: ${row.passage_content.trim()}`);
+    if (typeof row.image_url === "string" && row.image_url.trim())
+        lines.push(`Picture: ${row.image_url.trim()}`);
+    return lines.join("\n");
+}
+function reportReason(item) {
+    const finding = item.finding ?? item.history.at(-1)?.finding;
+    return (finding?.issues ?? []).map((issue) => [
+        `Error type: ${displayedCategory(issue)}`,
+        `Reason: ${issue.issue}`,
+        issue.evidence ? `Evidence: ${issue.evidence}` : null,
+    ].filter(Boolean).join("\n")).join("\n\n");
+}
+function moduleAndSubModule(row, index) {
+    const sub = index.subs.get(row.sub_module_id);
+    const module = index.modules.get(row.module_id) ?? index.modules.get(sub?.moduleId);
+    return [module?.title, sub?.title].filter(Boolean).join(" > ") || "(no module)";
 }
 export function buildSheets(audit, index) {
     const flagged = audit.items.filter((it) => it.role === "original" && it.sr).sort((a, b) => a.sr - b.sr);
-    const rows = flagged.map((item) => {
-        const finding = shownFinding(item);
-        const view = { ...item, finding };
-        return [
-            item.sr,
-            `Q${item.number}`,
-            item.id,
-            fullQuestionText(item.row),
-            (Array.isArray(item.row.tags_jsonb) ? item.row.tags_jsonb : []).join(", "),
-            pathOf(item.row, index),
-            item.row.difficulty ?? "",
-            item.row.status ?? "",
-            reasonText(view),
-            cap(worst(finding)),
-            actionText(view, index),
-            decisionText(view),
-            outcomeText(item),
-        ];
-    });
-    const replacements = audit.items
-        .filter((it) => it.role === "replacement")
-        .map((item) => {
-        const parent = audit.items[item.replaces - 1];
-        const stage = stageOf(item);
-        return [
-            parent?.sr ?? "",
-            `Q${item.number}`,
-            parent?.id ?? "",
-            item.id,
-            fullQuestionText(item.row),
-            String(item.row.explanation ?? ""),
-            (Array.isArray(item.row.tags_jsonb) ? item.row.tags_jsonb : []).join(", "),
-            pathOf(item.row, index),
-            item.row.difficulty ?? "",
-            item.point ?? "",
-            !item.active ? "Deleted (failed the check)" : stage === "clean" ? "Checked: no problems" : stage === "flagged" ? `Problems found:\n${reasonText(item)}` : "Not checked yet",
-            item.row.status ?? "",
-            item.outcome ?? "",
-        ];
-    });
-    const all = audit.items
-        .filter((it) => it.role === "original")
-        .map((item) => {
-        const stage = stageOf(item);
-        const b = item.blind;
-        const blind = !b ? "" : b.verdict === "agree" ? "Matches the key" : b.verdict === "disagree" ? "Differed from the key" : b.verdict === "unclear" ? "Unclear" : "Written answer given";
-        const point = item.confirm?.syllabus_point ?? item.check?.syllabus_point ?? "";
-        const result = stage === "clean" ? (item.sr ? "Put right: no problems now" : "No problems") : stage === "flagged" ? "Has problems" : stage === "inactive" ? "Not in Rigorup any more" : "Not checked yet";
-        return [item.number, item.id, { mcq: "MCQ", multi: "Multi-select", written: "Written", tree: "With parts" }[item.kind] ?? item.kind, pathOf(item.row, index), item.row.difficulty ?? "", item.row.status ?? "", blind, point, result, item.sr ?? "", item.outcome ?? ""];
-    });
-    const summary = summaryRows(audit, flagged);
+    const rows = flagged.map((item) => [
+        item.sr,
+        item.id,
+        questionOnlyText(item.row),
+        (Array.isArray(item.row.tags_jsonb) ? item.row.tags_jsonb : []).join(", "),
+        moduleAndSubModule(item.row, index),
+        reportReason(item),
+    ]);
     return [
         {
-            name: "Flagged Questions",
+            name: "Error Questions",
             freeze: true,
             filter: true,
             columns: [
-                { header: "Sr No", width: 7 },
-                { header: "Q No", width: 7 },
+                { header: "Sr No.", width: 7 },
                 { header: "Question ID", width: 38 },
-                { header: "Full Question", width: 60 },
+                { header: "Question (no options)", width: 60 },
                 { header: "Tags", width: 26 },
-                { header: "Module", width: 34 },
-                { header: "Difficulty", width: 10 },
-                { header: "Status", width: 11 },
-                { header: "Reason of Error", width: 70 },
-                { header: "Severity", width: 10 },
-                { header: "Recommended Action", width: 50 },
-                { header: "Decision", width: 22 },
-                { header: "Outcome", width: 40 },
+                { header: "Module & Sub-module", width: 38 },
+                { header: "Reason of Error", width: 80 },
             ],
             rows,
         },
-        {
-            name: "Replacements",
-            freeze: true,
-            filter: true,
-            columns: [
-                { header: "Sr No", width: 7 },
-                { header: "Q No", width: 7 },
-                { header: "Old Question ID", width: 38 },
-                { header: "New Question ID", width: 38 },
-                { header: "New Question", width: 60 },
-                { header: "Explanation", width: 60 },
-                { header: "Tags", width: 26 },
-                { header: "Module", width: 34 },
-                { header: "Difficulty", width: 10 },
-                { header: "Syllabus point", width: 40 },
-                { header: "Check", width: 40 },
-                { header: "Status", width: 10 },
-                { header: "Outcome", width: 40 },
-            ],
-            rows: replacements,
-        },
-        {
-            name: "All Questions",
-            freeze: true,
-            filter: true,
-            columns: [
-                { header: "Q No", width: 7 },
-                { header: "Question ID", width: 38 },
-                { header: "Type", width: 12 },
-                { header: "Module", width: 40 },
-                { header: "Difficulty", width: 10 },
-                { header: "Status", width: 11 },
-                { header: "Blind answer", width: 20 },
-                { header: "Syllabus point", width: 50 },
-                { header: "Result", width: 24 },
-                { header: "Sr No", width: 7 },
-                { header: "Outcome", width: 40 },
-            ],
-            rows: all,
-        },
-        { name: "Summary", columns: [{ header: "Item", width: 40 }, { header: "Value", width: 90 }], rows: summary },
     ];
 }
 export function counts(audit) {
@@ -152,54 +101,7 @@ export function counts(audit) {
     for (const it of originals)
         stages[stageOf(it)] = (stages[stageOf(it)] ?? 0) + 1;
     const flagged = originals.filter((it) => it.sr);
-    const decided = { approve: 0, replace: 0, reject: 0, remove: 0, pending: 0 };
-    for (const it of flagged) {
-        if (!it.finding || stageOf(it) !== "flagged")
-            continue;
-        if (!it.decision)
-            decided.pending += 1;
-        else
-            decided[it.decision.value] = (decided[it.decision.value] ?? 0) + 1;
-    }
-    return { originals, stages, flagged, decided };
-}
-function summaryRows(audit, flagged) {
-    const c = counts(audit);
-    const byCategory = new Map();
-    const bySeverity = new Map();
-    const byAction = new Map();
-    for (const item of flagged) {
-        const f = shownFinding(item);
-        for (const i of f?.issues ?? []) {
-            byCategory.set(i.category, (byCategory.get(i.category) ?? 0) + 1);
-            bySeverity.set(i.severity, (bySeverity.get(i.severity) ?? 0) + 1);
-        }
-        if (f?.action)
-            byAction.set(f.action, (byAction.get(f.action) ?? 0) + 1);
-    }
-    const checked = c.originals.filter((it) => ["clean", "flagged"].includes(stageOf(it))).length;
-    const outcomes = (pattern) => c.originals.filter((it) => pattern.test(it.outcome ?? "")).length;
-    const list = (map) => [...map.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${v}`).join("\n") || "none";
-    return [
-        ["Course", `${audit.course_name} [${audit.course_id}]`],
-        ["Scope", audit.sub_module_title ? `Sub-module ${audit.sub_module_title}` : "Whole course"],
-        ["Environment", audit.env ?? ""],
-        ["Audit code", audit.code],
-        ["Started", audit.created_at],
-        ["Report written", new Date().toISOString()],
-        ["Syllabus PDF", audit.syllabus_pdf ?? "(none given: the course's official syllabus from the AI's knowledge)"],
-        ["Questions in the audit", c.originals.length],
-        ["Questions checked (solved blind and checked in full)", `${checked} of ${c.originals.length}`],
-        ["Questions with problems", flagged.length],
-        ["Problems by category", list(byCategory)],
-        ["Problems by severity", list(bySeverity)],
-        ["Recommended actions", list(byAction)],
-        ["Decisions: approved / replace instead / remove / rejected / pending", `${c.decided.approve} / ${c.decided.replace} / ${c.decided.remove} / ${c.decided.reject} / ${c.decided.pending}`],
-        ["Corrected in place and checked again", outcomes(/^Fixed in place and checked again/)],
-        ["Replaced (old deleted, new published or kept as draft)", outcomes(/^Replaced by/)],
-        ["Removed", outcomes(/^Removed/)],
-        ["How it was checked", "Every question was checked in code (structure, answer key, KaTeX rendering as the dashboard renders it, tags, topic ids, exact duplicates), then solved by the AI without its key, then checked in full against the syllabus and the team's 18 error categories, then every problem the AI raised was confirmed again on its own. Every change needs the reviewer's approval."],
-    ];
+    return { originals, stages, flagged };
 }
 /** Writes the report and reads it back. Returns {path, cut}. */
 export async function writeReport(audit, index, folder) {

@@ -1,20 +1,11 @@
 import { UserFacingError } from "../errors.js";
 import { letterAt, optionOrder } from "../questions/review.js";
 import { autoFindings, CATEGORIES, DIFFICULTIES, isChoice, kindOf, optionText, pathOf, REPLACE_ONLY, SEVERITIES, teamTags } from "./checks.js";
-/**
- * One audit: every question of a course, checked in three steps that cannot be skipped or done out of order.
- * 1. Blind: the AI sees the question as a student does (no key, no explanation, options in a new order under the
- *    letters P, Q, R, S) and answers it. The code compares that answer with the saved key.
- * 2. Full check: the AI then sees everything (key, explanation, tags, sub-module, the code's findings, its own blind
- *    result) and judges the syllabus and every other kind of error. A question it calls fine must name the syllabus
- *    point it tests; a fix must make every finding of the code go away.
- * 3. Confirm: every problem the AI raised is shown again on its own, and the AI keeps or withdraws it with a reason.
- * Findings of the code cannot be withdrawn. What is left is the report, which the reviewer approves.
- */
-export const PAGE = 8;
-export const OUT_CATEGORIES = new Set(["Wrong Board / Curriculum", "Out of Syllabus", "Wrong Qualification / Grade / Academic Level", "Wrong Tier / Pathway", "Wrong Subject"]);
+/** Every question passes a blind solve, then a full review with the answer key and objective code findings. */
+export const PAGE = 20;
+export const OUT_CATEGORIES = new Set(["Wrong Board / Curriculum", "Out of Syllabus", "Wrong Qualification / Grade / Academic Level", "Wrong Tier / Pathway", "Wrong Subject", "Syllabus misalignment", "Course mismatch"]);
 /** Categories a blind answer that differs from the key can be explained by. */
-const ANSWER_CATEGORIES = new Set(["Incorrect Answer", "Ambiguous / Incomplete Question", "Invalid MCQ Structure", "Conceptual / Factual Error", "Missing Content", "Image / Diagram / Table Error", ...OUT_CATEGORIES]);
+const ANSWER_CATEGORIES = new Set(["Incorrect Answer", "Ambiguous / Incomplete Question", "Invalid MCQ Structure", "Conceptual / Factual Error", "Missing Content", "Image / Diagram / Table Error", "Incorrect answer", "Answer–solution mismatch", "Option errors", "Calculation errors", "Ambiguous questions", "Incomplete questions", "Image/diagram errors", "KaTeX/LaTeX errors", "Formatting errors", "Poor-quality questions", "Marking errors", "Exam pattern mismatch", ...OUT_CATEGORIES]);
 /** What a fix must change for each kind of problem it puts right. */
 const FIX_FIELDS = {
     "Incorrect Answer": ["correct", "options"],
@@ -69,8 +60,6 @@ export function stageOf(item) {
         return "blind";
     if (!item.check)
         return "check";
-    if ((item.check.issues ?? []).length && !item.confirm)
-        return "confirm";
     return issuesOf(item).length ? "flagged" : "clean";
 }
 /** The action that puts the item right: the AI's, or "fix" when only the code's own fixes (tags, module) are needed. */
@@ -135,7 +124,8 @@ export function treeText(node, full, depth = 0) {
     const name = node.label ?? node.part_label;
     const label = name ? `(${String(name).replace(/^\(|\)$/g, "")}) ` : "";
     const own = Array.isArray(node.parts) && node.parts.length ? node.own_points : node.points;
-    const marks = own != null && Number(own) > 0 ? ` [${own} mark${Number(own) === 1 ? "" : "s"}]` : "";
+    const aos = [node.ao, node.ao_secondary].filter((value) => typeof value === "string" && value.trim());
+    const marks = own != null && Number(own) > 0 ? ` [${own} mark${Number(own) === 1 ? "" : "s"}${aos.length ? `, ${aos.join(", ")}` : ""}]` : "";
     if (depth > 0 || node.content)
         lines.push(`${pad}${label}${String(node.content ?? "").trim()}${marks}`);
     const opts = Array.isArray(node.answer_options) ? node.answer_options : [];
@@ -146,8 +136,10 @@ export function treeText(node, full, depth = 0) {
     if (full) {
         const rubric = node.rubric && typeof node.rubric === "object" ? node.rubric : {};
         const scheme = Array.isArray(rubric.marking_scheme) ? rubric.marking_scheme : Array.isArray(node.marking_scheme) ? node.marking_scheme : [];
-        for (const point of scheme)
-            lines.push(`${pad}  - mark scheme: ${String(point?.description ?? point?.text ?? JSON.stringify(point)).trim()} (${point?.marks ?? "?"} mark${Number(point?.marks) === 1 ? "" : "s"})`);
+        for (const point of scheme) {
+            const pointAos = [point?.ao, point?.ao_secondary].filter((value) => typeof value === "string" && value.trim());
+            lines.push(`${pad}  - mark scheme: ${String(point?.description ?? point?.text ?? JSON.stringify(point)).trim()} (${point?.marks ?? "?"} mark${Number(point?.marks) === 1 ? "" : "s"}${pointAos.length ? `, ${pointAos.join(", ")}` : ""})`);
+        }
         const model = rubric.model_answer ?? node.explanation;
         if (typeof model === "string" && model.trim())
             lines.push(`${pad}  - model answer: ${model.trim()}`);
@@ -179,16 +171,7 @@ export function blindSheet(item, pictureLines) {
     }
     return lines.join("\n");
 }
-const FIELD_ASK = {
-    content: "correction.content",
-    options: "correction.options",
-    correct: "correction.correct",
-    explanation: "correction.explanation",
-    title: "correction.title",
-    difficulty: "correction.difficulty",
-    sub_module: "correction.sub_module_id (and micro_module_id)",
-};
-/** Everything about the question, for the full check and the confirm step. */
+/** Everything about the question for the full academic review. */
 export function fullSheet(item, index, pictureLines) {
     const row = item.row;
     const lines = [
@@ -212,20 +195,23 @@ export function fullSheet(item, index, pictureLines) {
     lines.push(...pictureLines);
     if (isChoice(item.kind)) {
         const key = new Set(keyOf(row));
-        lines.push("Options in saved order (A, B, C, D are the saved positions; use these letters in correction.correct):");
+        lines.push("Options in saved order. A, B, C and D are the saved answer positions.");
         options(row).forEach((o, i) => lines.push(`${savedLetter(i)}) ${optionText(o) || "(empty option)"}${key.has(i) ? "   ✓ answer key" : ""}`));
     }
     if (item.kind === "written") {
         const scheme = Array.isArray(row.marking_scheme) ? row.marking_scheme : [];
-        for (const point of scheme)
-            lines.push(`- mark scheme: ${String(point?.description ?? point?.text ?? JSON.stringify(point)).trim()} (${point?.marks ?? "?"} marks)`);
+        for (const point of scheme) {
+            const marks = Number(point?.marks);
+            const aos = [point?.ao, point?.ao_secondary].filter((value) => typeof value === "string" && value.trim());
+            lines.push(`- mark scheme: ${String(point?.description ?? point?.text ?? JSON.stringify(point)).trim()} (${point?.marks ?? "?"} mark${marks === 1 ? "" : "s"}${aos.length ? `, ${aos.join(", ")}` : ""})`);
+        }
     }
     lines.push(`Explanation: ${String(row.explanation ?? "").trim() || "(none)"}`);
     if (item.blind)
         lines.push(`Your blind answer: ${blindLine(item)}`);
     if (item.auto.length) {
-        lines.push("Found in code (objective, cannot be withdrawn):");
-        item.auto.forEach((f, i) => lines.push(`  C${i + 1}. ${f.category} | ${f.severity}: ${f.issue}.${f.fix === "ai" ? ` Give ${FIELD_ASK[f.field] ?? "the corrected value"} with action "fix", or action "replace".` : f.fix === "replace" ? ' Needs action "replace".' : f.fix === "manual" ? ' Needs action "edit".' : " The plugin fixes this itself."}`));
+        lines.push("Objective checks found these issues. Include each supported error in the report:");
+        item.auto.forEach((f, i) => lines.push(`  C${i + 1}. ${f.category} | ${f.severity}: ${f.issue}`));
     }
     for (const hint of item.hints)
         lines.push(`Hint (judge it yourself): ${hint}.`);
@@ -365,10 +351,7 @@ export function changedFields(before, after) {
 }
 /** How long a text is, to refuse an empty or token reason. */
 const chars = (s) => String(s ?? "").trim().length;
-/**
- * Checks one full-check (or, with confirm, one confirmation) and returns what to store, or throws a UserFacingError
- * with every reason it cannot be accepted.
- */
+/** Checks one full review and returns what to store, or throws a UserFacingError with every reason it cannot be accepted. */
 export function validateCheck(item, check, index) {
     const problems = [];
     const issues = (check.issues ?? []).map((i) => ({
@@ -376,11 +359,10 @@ export function validateCheck(item, check, index) {
         severity: String(i.severity ?? "").trim().toLowerCase(),
         issue: String(i.issue ?? "").trim().slice(0, 3000),
         evidence: String(i.evidence ?? "").trim().slice(0, 3000),
-        correction_text: String(i.correction_text ?? "").trim().slice(0, 3000),
     }));
     issues.forEach((i, n) => {
         if (!CATEGORIES.includes(i.category))
-            problems.push(`issue ${n + 1}: category must be one of: ${CATEGORIES.join("; ")}`);
+            problems.push(`issue ${n + 1}: category must be one of: ${CATEGORIES.join(", ")}`);
         if (!SEVERITIES.includes(i.severity))
             problems.push(`issue ${n + 1}: severity must be "critical", "major" or "minor"`);
         if (chars(i.issue) < 10)
@@ -396,60 +378,16 @@ export function validateCheck(item, check, index) {
     if (syllabus === "in" && chars(point) < 8)
         problems.push("syllabus_point: quote the syllabus statement this question tests (with its section number when the syllabus PDF has one)");
     if (syllabus === "out" && !outIssue)
-        problems.push('syllabus "out" needs an issue of category "Out of Syllabus" (or Wrong Board / Curriculum, Wrong Qualification / Grade / Academic Level, Wrong Tier / Pathway, Wrong Subject) that names what is beyond the syllabus');
+        problems.push('syllabus "out" needs an issue describing the course or syllabus mismatch');
     if (syllabus === "in" && outIssue)
         problems.push('an out-of-syllabus issue contradicts syllabus "in"');
     const b = item.blind;
     const keyNote = String(check.key_note ?? "").trim().slice(0, 2000);
     if (b && (b.verdict === "disagree" || b.verdict === "unclear") && !issues.some((i) => ANSWER_CATEGORIES.has(i.category)) && chars(keyNote) < 30)
-        problems.push(`your blind answer ${b.verdict === "unclear" ? "was unclear" : "differs from the key"}: raise the issue (e.g. Incorrect Answer, Ambiguous / Incomplete Question), or explain in key_note, with your working, why the key is right`);
-    const needsAction = issues.length > 0 || item.auto.some((f) => f.fix !== "auto");
-    let action = check.action ? String(check.action) : null;
-    const allowed = item.role === "replacement" ? ["rewrite"] : actionsFor(item);
-    if (item.role === "replacement" && needsAction)
-        action = "rewrite";
-    if (needsAction && !action)
-        problems.push(`give action: ${allowed.map((a) => `"${a}"`).join(" or ")}`);
-    if (action && !allowed.includes(action))
-        problems.push(`action must be ${allowed.map((a) => `"${a}"`).join(" or ")} for ${item.role === "replacement" ? "a replacement (a replacement with problems is written again)" : `a ${LABEL[item.kind]}`}`);
-    const mustReplace = issues.some((i) => REPLACE_ONLY.has(i.category)) || item.auto.some((f) => f.fix === "replace");
-    if (mustReplace && isChoice(item.kind) && item.role === "original" && action && action !== "replace" && action !== "remove")
-        problems.push(`this question needs action "replace" (or "remove" for a copied past-paper question): ${[...issues.filter((i) => REPLACE_ONLY.has(i.category)).map((i) => i.category), ...item.auto.filter((f) => f.fix === "replace").map((f) => f.issue)].join("; ")}`);
-    if (mustReplace && !isChoice(item.kind) && item.role === "original" && action && action !== "remove")
-        problems.push(`a ${LABEL[item.kind]} that does not belong in the course (or is a copy) needs action "remove": only multiple-choice questions are replaced by the plugin`);
-    if (action === "fix" && !isChoice(item.kind) && check.correction && (check.correction.options !== undefined || check.correction.correct !== undefined))
-        problems.push("a written question has no options or answer key to correct: change its text or explanation, or use action \"edit\" for its mark scheme");
-    if (action === "edit")
-        issues.forEach((i, n) => {
-            if (chars(i.correction_text) < 5)
-                problems.push(`issue ${n + 1}: for action "edit", give the exact change in correction_text (which part, the text or mark scheme as it should be)`);
-        });
-    let correction = null;
-    if (action === "fix") {
-        correction = check.correction && typeof check.correction === "object" ? check.correction : {};
-        try {
-            const fixed = applyCorrection(item, correction, index);
-            const changed = changedFields(item.row, fixed);
-            const left = autoFindings({ ...fixed, has_parts: item.row.has_parts }, index).filter((f) => f.fix !== "auto");
-            if (left.length)
-                problems.push(`after your correction the code still finds: ${left.map((f) => f.issue).join("; ")}`);
-            for (const issue of issues) {
-                const fields = FIX_FIELDS[issue.category];
-                if (fields && !fields.some((f) => changed.includes(f)))
-                    problems.push(`a fix for "${issue.category}" must change ${fields.map((f) => `correction.${f}`).join(" or ")}`);
-            }
-            if (changed.includes("correct") && !changed.includes("explanation") && String(item.row.explanation ?? "").trim())
-                problems.push("the answer key changes, so the explanation must be corrected too: give correction.explanation reaching the new answer");
-            if (issues.length && !changed.some((f) => f !== "tags" && f !== "module_id"))
-                problems.push("a fix must change something: give the corrected fields in correction");
-        }
-        catch (error) {
-            problems.push(error instanceof Error ? error.message : "the correction cannot be applied");
-        }
-    }
+        problems.push(`your blind answer ${b.verdict === "unclear" ? "was unclear" : "differs from the key"}: raise the relevant answer issue, or explain in key_note, with your working, why the key is right`);
     if (problems.length)
         throw new UserFacingError(problems.map((p) => `- ${p}`).join("\n"));
-    return { syllabus, syllabus_point: point, issues, action, correction, key_note: keyNote, at: new Date().toISOString() };
+    return { syllabus, syllabus_point: point, issues, action: null, correction: null, key_note: keyNote, at: new Date().toISOString() };
 }
 /** Checks a confirmation of the item's issues; returns what to store or throws a UserFacingError. */
 export function validateConfirmation(item, confirmation, index) {

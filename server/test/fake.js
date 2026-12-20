@@ -11,7 +11,7 @@ import { createServer } from "../dist/server.js";
 export const STORAGE = "https://sb.example.test/storage/v1/object";
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
-export function fakeRigorup({ tree, questions = [], tests = [], passages = {} }) {
+export function fakeRigorup({ tree, questions = [], tests = [], passages = {}, courseRubric = null }) {
     let clock = 0;
     let ids = 0;
     const stamp = () => {
@@ -32,6 +32,11 @@ export function fakeRigorup({ tree, questions = [], tests = [], passages = {} })
             if (id !== tree.course_id)
                 throw new Error(`no course ${id}`);
             return clone(tree);
+        },
+        getCourseRubric: async (id) => {
+            if (id !== tree.course_id)
+                throw new Error(`no course rubric ${id}`);
+            return clone(courseRubric ?? { course_id: id, exists: false, sections: {} });
         },
         listCourseQuestions: async (courseId, sub = null) => [...db.questions.values()].filter((r) => r.course_id === courseId && top(r) && r.status !== "archived" && (!sub || r.sub_module_id === sub)).map(clone),
         listPartRoots: async (courseId) => new Set([...db.questions.values()].filter((r) => r.course_id === courseId && r.parent_id).map((r) => r.root_id)),

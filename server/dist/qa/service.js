@@ -126,7 +126,7 @@ export function courseOrder(tree) {
     return (a, b) => of(a) - of(b) || String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id));
 }
 /** A new audit of these rows. */
-export function newAudit({ code, courseTree, rows, subModule, syllabusPdf, env, apiHost, who }) {
+export function newAudit({ code, courseTree, rows, subModule, syllabusPdf, courseRubric = null, env, apiHost, who }) {
     const index = courseIndex(courseTree);
     const sorted = [...rows].sort(courseOrder(courseTree));
     const items = sorted.map((row, i) => {
@@ -150,6 +150,7 @@ export function newAudit({ code, courseTree, rows, subModule, syllabusPdf, env, 
         sub_module_id: subModule?.id ?? null,
         sub_module_title: subModule?.title ?? null,
         syllabus_pdf: syllabusPdf ?? null,
+        course_rubric: courseRubric,
         env,
         api_host: apiHost,
         started_by: who,

@@ -125,6 +125,17 @@ export class ApiClient {
             throw new UserFacingError("Rigorup sent an unexpected course tree. Try again.");
         return parsed.data;
     }
+    /** GET /api/oe/courses/{course_id}/rubric: the course's read-only marking reference. */
+    async getCourseRubric(courseId) {
+        const res = await this.call(`${this.deps.config.apiUrl}/api/oe/courses/${encodeURIComponent(courseId)}/rubric`, () => ({ method: "GET" }), 30_000);
+        const body = await readJson(res);
+        if (!res.ok)
+            throw new UserFacingError(backendDetail(body, `Rigorup could not read the course marking rubric (${res.status}).`));
+        const parsed = z.object({ course_id: z.string(), exists: z.boolean(), sections: z.record(z.string(), z.unknown()) }).safeParse(body);
+        if (!parsed.success)
+            throw new UserFacingError("Rigorup sent an unexpected course marking rubric. Try again.");
+        return parsed.data;
+    }
     /** Saves a question bank's rows as drafts, all or nothing. A 422 comes back as problems, not as an error. */
     async importQuestions(request) {
         const res = await this.call(`${this.deps.config.apiUrl}/api/questions/import`, () => jsonInit(request), 120_000);
