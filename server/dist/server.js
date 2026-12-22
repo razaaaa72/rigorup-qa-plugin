@@ -268,10 +268,11 @@ export function createServer(getContext, updates) {
     // The audit.
     server.registerTool("start_audit", {
         title: "Start a QA audit of a course",
-        description: "Loads every question of a course (or of one sub-module) that is not archived, checks each in code (structure, answer key, KaTeX rendering, tags, topic, exact duplicates), and gives an audit code. Then run the audit loop: audit_questions → submit_answers → submit_checks. Read the syllabus PDF with read_pdf first. Changes nothing in Rigorup.",
+        description: "Loads every question of a course (or of one sub-module) that is not archived, checks each in code (structure, answer key, KaTeX rendering, tags, topic, exact duplicates), and gives an audit code. Then complete the blind-answer pass before any full review. Read the syllabus PDF first and any optional official mark-scheme PDF only after all blind answers are submitted. Changes nothing in Rigorup.",
         inputSchema: {
             course,
             syllabus_pdf: z.string().max(2000).optional().describe("Full path of the course's official syllabus PDF."),
+            mark_scheme_pdf: z.string().max(2000).optional().describe("Optional full path of an official paper mark-scheme PDF. Read it only after all questions have blind answers. Use it as an answer source only for a matching question."),
             sub_module: z.string().max(300).optional().describe("Only this sub-module (its name or id)."),
             new_audit: z.boolean().default(false).describe("true: start again even though an unfinished audit of this course is on this computer."),
         },
@@ -299,6 +300,15 @@ export function createServer(getContext, updates) {
                 throw new UserFacingError(`The syllabus PDF path is not usable: ${error instanceof Error ? error.message : "check it"}.`);
             }
         }
+        let markScheme = null;
+        if (args.mark_scheme_pdf?.trim()) {
+            try {
+                markScheme = normalisePdfPath(args.mark_scheme_pdf);
+            }
+            catch (error) {
+                throw new UserFacingError(`The official mark-scheme PDF path is not usable: ${error instanceof Error ? error.message : "check it"}.`);
+            }
+        }
         if (!args.new_audit) {
             const open = (await listAudits(ctx.config.stateDir)).filter((a) => a.course_id === courseId && !a.finished_at && (a.sub_module_id ?? null) === (sub?.id ?? null));
             if (open.length)
@@ -309,7 +319,7 @@ export function createServer(getContext, updates) {
             return `${tree.course_name} has no questions${sub ? ` in ${sub.title}` : ""} that are not archived. Nothing to audit.`;
         const hasWritten = rows.some((row) => row.has_parts || ["open_ended", "drawing"].includes(row.question_type));
         const courseRubric = hasWritten ? await ctx.api.getCourseRubric(courseId) : null;
-        const audit = newAudit({ code: newCode(), courseTree: tree, rows, subModule: sub, syllabusPdf: syllabus, courseRubric, env: ctx.config.env, apiHost: apiHost(ctx.config), who: profile.email ?? profile.userId });
+        const audit = newAudit({ code: newCode(), courseTree: tree, rows, subModule: sub, syllabusPdf: syllabus, markSchemePdf: markScheme, courseRubric, env: ctx.config.env, apiHost: apiHost(ctx.config), who: profile.email ?? profile.userId });
         await saveAudit(ctx.config.stateDir, audit);
         const kinds = {};
         for (const it of audit.items)
@@ -320,6 +330,7 @@ export function createServer(getContext, updates) {
             `${plural(audit.items.length, "question")}: ${kinds.mcq ?? 0} multiple choice, ${kinds.multi ?? 0} multi-select, ${kinds.written ?? 0} written, ${kinds.tree ?? 0} with parts.`,
             `Initial code checks identified possible issues in ${found} question${found === 1 ? "" : "s"}. Every question still receives a blind solve and full review.`,
             syllabus ? `Syllabus PDF: ${syllabus}. Read it with read_pdf now if you have not.` : "No syllabus PDF: judge the syllabus against the course's current official syllabus (board, qualification, tier and version), then state in the final reply that no PDF was provided.",
+            markScheme ? `Official mark-scheme PDF: ${markScheme}. Read it after the blind answers are complete, once before the full review. Use it as an answer source only for matching questions.` : null,
             `The audit is kept on this computer: in a new chat, audit_status lists it.`,
             "",
             `Next: audit_questions with code "${audit.code}".`,
@@ -345,7 +356,7 @@ export function createServer(getContext, updates) {
     }));
     server.registerTool("audit_questions", {
         title: "Next questions of the audit",
-        description: `Shows the next questions of the audit (up to ${PAGE}). New ones come without their answer keys or explanations, with the options in a new order under new letters: solve each, then send submit_answers. Questions already answered come with everything: check them and send submit_checks.`,
+        description: `Shows the next questions of the audit (up to ${PAGE}). It completes the blind-answer pass for every question before showing any answer keys or explanations. Blind questions have options in a new order under new letters. Once all are answered, full questions are shown for review.`,
         inputSchema: { code },
         annotations: { readOnlyHint: true, openWorldHint: true },
     }, (args) => runTool(async (ctx) => withAudit(ctx, args.code, async (audit, index) => {
@@ -354,7 +365,7 @@ export function createServer(getContext, updates) {
         const checking = audit.items.filter((it) => it.active && stageOf(it) === "check");
         const blind = audit.items.filter((it) => it.active && stageOf(it) === "blind");
         const images = [];
-        if (checking.length) {
+        if (!blind.length && checking.length) {
             const page = [];
             let size = 0;
             for (const item of checking) {
@@ -372,6 +383,7 @@ export function createServer(getContext, updates) {
             const text = [
                 `Audit ${audit.code}: ${page.length} answered question${page.length === 1 ? "" : "s"} to check in full (${checking.length} waiting).`,
                 course,
+                audit.mark_scheme_pdf ? `Official mark-scheme PDF: ${audit.mark_scheme_pdf}. Read it once with read_pdf before this full review if you have not already. Use it as an answer source only for a matching question; for unrelated questions, use it only as an example of marking conventions and exam style.` : null,
                 courseRubricText(audit),
                 `Check each by the rules below and send submit_checks with code "${audit.code}" and one check per question.`,
                 "",
@@ -404,7 +416,8 @@ export function createServer(getContext, updates) {
         const text = [
             `Audit ${audit.code}: ${page.length} question${page.length === 1 ? "" : "s"} to solve (${blind.length} left; ${done} of ${audit.items.length} done). Answer keys and explanations are hidden; the options are in a new order under new letters.`,
             course,
-            "Solve each from only what is shown, as a careful top student would, working every step. Do not guess and do not look for the key.",
+            audit.mark_scheme_pdf ? `Official mark-scheme PDF: ${audit.mark_scheme_pdf}. Do not read it or use its answers until every question has a blind answer.` : null,
+            "Solve each independently from only what is shown. Submit a brief answer and only the essential working needed to verify it. Do not write a full explanation here. The explanation saved in Rigorup will be checked during the full review.",
             `Then call submit_answers with code "${audit.code}" and one answer per question: {"number": 12, "choice": "Q"} (every correct letter for multi-select, e.g. "P, S"); {"number": 13, "answer": "..."} for a written answer or a question with parts (briefly, each part); or "choice": "unclear" with a note saying why (a picture is unreadable, no option fits, two fit).`,
             "",
             page.join("\n\n"),
@@ -413,7 +426,7 @@ export function createServer(getContext, updates) {
     })));
     server.registerTool("submit_answers", {
         title: "Send your blind answers",
-        description: "Records your answers to the questions audit_questions showed, compares each with the saved key, and shows each question in full for its check.",
+        description: "Records concise independent answers. Once every question has a blind answer, the full review phase begins and reveals saved answers and explanations.",
         inputSchema: {
             code,
             answers: z
@@ -427,7 +440,7 @@ export function createServer(getContext, updates) {
                 .max(20),
         },
         annotations: { readOnlyHint: true },
-    }, (args) => runTool(async (ctx) => withAudit(ctx, args.code, async (audit, index) => {
+    }, (args) => runTool(async (ctx) => withAudit(ctx, args.code, async (audit) => {
         const recorded = [];
         const problems = [];
         for (const answer of args.answers) {
@@ -453,12 +466,20 @@ export function createServer(getContext, updates) {
             }
         }
         await saveAudit(ctx.config.stateDir, audit);
-        const sheets = recorded.map((item) => fullSheet(item, index, item.row.image_url || item.row.has_parts ? ["Picture: as shown with the question above."] : []));
         const lines = [`Recorded ${plural(recorded.length, "answer")}.`];
         if (problems.length)
             lines.push("Not recorded:", ...problems.map((p) => `- ${p}`));
         if (recorded.length) {
-            lines.push("", `Now check each in full and send submit_checks with code "${audit.code}" and one check per question, e.g.`, `{"number": ${recorded[0].number}, "syllabus": "in", "syllabus_point": "4.2 Describe ... (quoted)", "issues": []}`, `{"number": ${recorded[0].number}, "syllabus": "in", "syllabus_point": "...", "issues": [{"category": "Incorrect answer", "severity": "critical", "issue": "...", "evidence": "your working ..."}]}`, "", sheets.join("\n\n"), "", AUDIT_RULES);
+            const blindLeft = audit.items.filter((item) => item.active && stageOf(item) === "blind").length;
+            if (blindLeft) {
+                lines.push("", `${plural(blindLeft, "question")} ${blindLeft === 1 ? "remains" : "remain"} for a blind answer. Continue with audit_questions. Saved answers and explanations stay hidden until the blind pass is complete.`);
+            }
+            else {
+                lines.push("", "All blind answers are recorded.");
+                if (audit.mark_scheme_pdf)
+                    lines.push(`Read the official mark-scheme PDF now with read_pdf: ${audit.mark_scheme_pdf}. Use it as an answer source only for a matching question.`);
+                lines.push(`Next: audit_questions with code "${audit.code}" for the full review.`);
+            }
         }
         return lines.join("\n");
     })));
@@ -542,6 +563,7 @@ export function createServer(getContext, updates) {
         argsSchema: {
             course: z.string().optional().describe("Course name, link or id (or say it in chat)"),
             syllabus: z.string().optional().describe("Full path of the course's official syllabus PDF"),
+            mark_scheme_pdf: z.string().optional().describe("Optional full path of an official paper mark-scheme PDF. Read after the blind answers are complete."),
             sub_module: z.string().optional().describe("Only this sub-module (leave empty for the whole course)"),
             notes: z.string().optional().describe("Anything else for the AI"),
         },

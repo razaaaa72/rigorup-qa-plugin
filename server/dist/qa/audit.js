@@ -206,7 +206,7 @@ export function fullSheet(item, index, pictureLines) {
             lines.push(`- mark scheme: ${String(point?.description ?? point?.text ?? JSON.stringify(point)).trim()} (${point?.marks ?? "?"} mark${marks === 1 ? "" : "s"}${aos.length ? `, ${aos.join(", ")}` : ""})`);
         }
     }
-    lines.push(`Explanation: ${String(row.explanation ?? "").trim() || "(none)"}`);
+    lines.push(`Explanation saved in RigorUp: ${String(row.explanation ?? "").trim() || "(none)"}`);
     if (item.blind)
         lines.push(`Your blind answer: ${blindLine(item)}`);
     if (item.auto.length) {

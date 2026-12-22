@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { ApiClient } from "../dist/api/client.js";
+import { qaCoursePrompt } from "../dist/guidance.js";
 import { CATEGORIES } from "../dist/qa/checks.js";
+import { loadAudit } from "../dist/qa/state.js";
 import { readXlsx } from "../dist/qa/xlsx.js";
 import { connect, fakeContext, fakeRigorup, letterFor } from "./fake.js";
 
@@ -61,6 +63,59 @@ test("the audit accepts exactly the 20 requested error categories", () => {
         "Formatting errors",
         "Marking errors",
     ]);
+});
+
+test("the prompt uses a concise blind answer and delays the optional official mark scheme", async () => {
+    const args = {
+        course: "AQA AS Mathematics (7356)",
+        syllabus: "/tmp/AQA-7356-SP-2017.pdf",
+        mark_scheme_pdf: "/tmp/AQA-7356-paper-mark-scheme.pdf",
+    };
+    const prompt = qaCoursePrompt(args);
+
+    assert.match(prompt, /Official mark-scheme PDF: \/tmp\/AQA-7356-paper-mark-scheme\.pdf/i);
+    assert.match(prompt, /read it once before the full review/i);
+    assert.match(prompt, /answer source only for a matching question/i);
+    assert.match(prompt, /brief answer.*essential working/i);
+    assert.match(prompt, /saved explanation/i);
+    assert.doesNotMatch(prompt, /working every step/i);
+
+    const { api } = fakeRigorup({ tree: TREE, questions: [QUESTION] });
+    const { client } = await connect(fakeContext(api));
+    const registered = await client.getPrompt({ name: "qa_course", arguments: args });
+    assert.match(registered.messages.map((message) => message.content.text).join("\n"), /Official mark-scheme PDF: \/tmp\/AQA-7356-paper-mark-scheme\.pdf/i);
+});
+
+test("an official mark-scheme path is saved but not read until blind answers are submitted", async () => {
+    const { api } = fakeRigorup({ tree: TREE, questions: [QUESTION] });
+    const ctx = fakeContext(api);
+    const { call } = await connect(ctx);
+    const markScheme = "/tmp/AQA-7356-paper-mark-scheme.pdf";
+
+    const start = await call("start_audit", { course: COURSE, mark_scheme_pdf: markScheme });
+    assert.ok(!start.isError, start.text);
+    assert.match(start.text, /official mark-scheme PDF.*read it after the blind answers/i);
+    const code = /Audit (qa-[0-9a-f]{6}) started/.exec(start.text)?.[1];
+    assert.ok(code, start.text);
+    assert.equal((await loadAudit(ctx.config.stateDir, code)).mark_scheme_pdf, markScheme);
+
+    const blind = await call("audit_questions", { code });
+    assert.ok(!blind.isError, blind.text);
+    assert.match(blind.text, /brief answer.*essential working/i);
+    assert.match(blind.text, /AQA-7356-paper-mark-scheme\.pdf/);
+    assert.match(blind.text, /do not read it or use its answers until every question has a blind answer/i);
+    assert.doesNotMatch(blind.text, /working every step/i);
+
+    const answered = await call("submit_answers", {
+        code,
+        answers: [{ number: 1, choice: letterFor(blind.text, 1, "Nucleus") }],
+    });
+    assert.ok(!answered.isError, answered.text);
+    assert.match(answered.text, /read the official mark-scheme PDF now/i);
+    assert.match(answered.text, /answer source only for a matching question/i);
+    const fullReview = await call("audit_questions", { code });
+    assert.ok(!fullReview.isError, fullReview.text);
+    assert.match(fullReview.text, /Explanation saved in RigorUp: The nucleus contains the genetic material\./);
 });
 
 test("a completed audit produces one six-column error sheet without answer options", async () => {
@@ -200,6 +255,28 @@ test("each audit pass handles up to 20 questions without skipping any", async ()
     const firstPage = await call("audit_questions", { code });
     assert.match(firstPage.text, /20 questions to solve \(21 left/);
     assert.equal((firstPage.text.match(/^Q\d+\./gm) ?? []).length, 20);
+
+    const firstAnswers = Array.from({ length: 20 }, (_, index) => ({
+        number: index + 1,
+        choice: letterFor(firstPage.text, index + 1, "Nucleus"),
+    }));
+    const submitted = await call("submit_answers", { code, answers: firstAnswers });
+    assert.match(submitted.text, /1 question remains for a blind answer/i);
+    assert.doesNotMatch(submitted.text, /Q1 \[/, "answer keys stay hidden until the full blind pass is done");
+
+    const lastBlind = await call("audit_questions", { code });
+    assert.match(lastBlind.text, /1 question to solve \(1 left/);
+    assert.match(lastBlind.text, /^Q21\./m);
+    assert.doesNotMatch(lastBlind.text, /Q1 \[/);
+
+    const finalAnswer = await call("submit_answers", {
+        code,
+        answers: [{ number: 21, choice: letterFor(lastBlind.text, 21, "Nucleus") }],
+    });
+    assert.match(finalAnswer.text, /All blind answers are recorded/i);
+    const fullReview = await call("audit_questions", { code });
+    assert.match(fullReview.text, /answered questions to check in full/i);
+    assert.match(fullReview.text, /Q1 \[/);
 });
 
 test("open-ended checks receive the course's assessment objectives and saved AO tags", async () => {
